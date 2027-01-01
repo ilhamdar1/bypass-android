@@ -1,0 +1,492 @@
+package com.bypass.app
+
+import android.content.Context
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+data class ResolveResult(
+    val success: Boolean,
+    val url: String? = null,
+    val via: String = "",
+    val error: String? = null,
+    val webFallback: Boolean = false,
+)
+
+object Resolver {
+    const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    val IGNORE_HOSTS = listOf(
+        "doubleclick.net", "googlesyndication.com", "google-analytics.com",
+        "googletagmanager.com", "adnxs.com", "criteo.com", "taboola.com",
+        "outbrain.com", "propellerads.com", "adsterra.com", "exoclick.com",
+        "juicyads.com", "hilltopads.net", "monetag.com", "popunder.net",
+        "revcontent.com", "mgid.com", "trafficjunky.com", "galaksion.com",
+        "a-ads.com", "pushame.com",
+    )
+
+    val SOCIAL = listOf(
+        "facebook.com", "twitter.com", "x.com", "instagram.com", "t.me",
+        "telegram.me", "wa.me", "whatsapp.com", "youtube.com",
+        "linkedin.com", "pinterest.com", "pinterest.co.uk", "tiktok.com", "reddit.com",
+    )
+
+    val JUNK_HOSTS = listOf("safelinku.com", "linkpays.in", "sfl.gl")
+    val LOOTLABS_HOSTS = listOf("loot-link.com", "lootlabs.gg")
+    val SUB2UNLOCK_HOSTS = listOf("sub2unlock.io")
+    val SUBTOUNLOCK_HOSTS = listOf("subtounlock.com")
+    val GATED_HOSTS = listOf("rank1st.in")
+
+    val LINKVERTISE_HOSTS = listOf(
+        "linkvertise.com", "linkvertise.net", "link-center.net",
+        "link-target.net", "link-to.net", "link-hub.net",
+        "direct-link.net", "up-to-down.net",
+    )
+
+    val PLAIN_SKIP_HOSTS = listOf("linkpays.in", "sfl.gl", "khaddavi.net") +
+        GATED_HOSTS + SUB2UNLOCK_HOSTS
+
+    const val LV_GQL = "https://publisher.linkvertise.com/graphql"
+
+    const val LV_GET_Q = """query getContent(${'$'}identifier: PublicLinkIdentificationInput!, ${'$'}task_args: TaskArgument) {
+  getContent(input: ${'$'}identifier, task_args: ${'$'}task_args) {
+    ... on ContentAccessTaskSet { __typename tasks { __typename id
+      ... on WaitTask { __typename id remainingWaitingTime status adsTotal }
+      ... on AdTask { __typename id status payloadBag { taboola { session_id } } ads { completion_token } adIndex adsTotal }
+      ... on PremiumTask { __typename status id }
+    } }
+    ... on DetailPageTargetData { type url paste __typename }
+    __typename
+  }
+}"""
+
+    const val LV_MUT_Q = """mutation completeTask(${'$'}identifier: PublicLinkIdentificationInput!, ${'$'}task_id: String!, ${'$'}task_args: TaskArgument) {
+  completeTask(input: ${'$'}identifier, task_id: ${'$'}task_id, task_args: ${'$'}task_args) {
+    id ... on AdTask { __typename id status } ... on PremiumTask { __typename status id }
+    ... on WaitTask { __typename id status remainingWaitingTime adsTotal } __typename
+  }
+}"""
+
+    private val OPEN_RE = Regex("""window\.open\(\s*['"](https?://[^'"]+)['"]""")
+    private val DEST_RE = Regex("""var\s+destUrl\s*=\s*"([^"]+)"""")
+
+    private data class Resp(val code: Int, val body: String, val location: String?)
+
+    fun hostOf(url: String): String = try {
+        Uri.parse(url).host?.lowercase()?.trimEnd('.') ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
+    fun hostIn(host: String, domains: List<String>): Boolean {
+        val h = host.lowercase().trimEnd('.')
+        return domains.any { h == it || h.endsWith(".$it") }
+    }
+
+    private fun readLimited(input: InputStream, limit: Int = 2_000_000): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            val take = minOf(n, limit - total)
+            if (take > 0) out.write(buf, 0, take)
+            total += n
+            if (total >= limit) break
+        }
+        return out.toString("UTF-8")
+    }
+
+    private fun fetch(
+        url: String,
+        method: String = "GET",
+        headers: Map<String, String> = emptyMap(),
+        body: ByteArray? = null,
+        timeoutMs: Int = 15_000,
+    ): Resp {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.setRequestProperty("User-Agent", UA)
+            for ((k, v) in headers) conn.setRequestProperty(k, v)
+            if (body != null) {
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(body.size)
+                conn.outputStream.use { it.write(body) }
+            }
+            val code = conn.responseCode
+            val loc = conn.getHeaderField("Location")
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = try {
+                stream?.use { readLimited(it) } ?: ""
+            } catch (_: Exception) {
+                ""
+            }
+            return Resp(code, text, loc)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun getText(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 15_000,
+    ): String {
+        var cur = url
+        for (i in 0 until 6) {
+            val r = fetch(cur, "GET", headers, timeoutMs = timeoutMs)
+            if (r.code in 300..399 && !r.location.isNullOrBlank()) {
+                cur = URL(URL(cur), r.location).toString()
+                continue
+            }
+            if (r.code !in 200..299) throw RuntimeException("HTTP ${r.code}")
+            return r.body
+        }
+        throw RuntimeException("terlalu banyak redirect")
+    }
+
+    private fun follow(url: String, maxHops: Int = 10, timeoutMs: Int = 10_000): String? {
+        var cur = url
+        for (i in 0 until maxHops) {
+            val r = fetch(cur, "GET", timeoutMs = timeoutMs)
+            if (r.code in 300..399 && !r.location.isNullOrBlank()) {
+                val next = URL(URL(cur), r.location).toString()
+                if (next == cur) return cur
+                if (!next.startsWith("http://") && !next.startsWith("https://")) return null
+                cur = next
+                continue
+            }
+            if (r.code in 200..299) return cur
+            return null
+        }
+        return null
+    }
+
+    private fun unwrapOne(url: String): String? {
+        val p = Uri.parse(url)
+        val h = hostOf(url)
+        val keys = when {
+            hostIn(h, listOf("youtube.com", "youtu.be")) ->
+                listOf("q", "u", "url", "redir_url")
+            Regex("(^|\\.)google\\.[a-z]{2,3}(\\.[a-z]{2})?$").containsMatchIn(h) &&
+                p.path?.startsWith("/url") == true -> listOf("q", "url")
+            else -> return null
+        }
+        for (k in keys) {
+            val v = p.getQueryParameter(k)
+            if (v != null && (v.startsWith("http://") || v.startsWith("https://"))) return v
+        }
+        return null
+    }
+
+    fun normalize(raw: String): String {
+        var url = raw.trim().trim('"', '\'', '<', '>', '[', ']', '(', ')')
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            url = "https://$url"
+        }
+        val h = hostOf(url)
+        if (h.isEmpty() || !h.contains(".")) throw IllegalArgumentException("URL tidak valid")
+        repeat(3) {
+            val n = unwrapOne(url)
+            if (n != null) url = n
+        }
+        return url
+    }
+
+    fun unwrapRedirector(url: String): String {
+        return try {
+            val p = Uri.parse(url)
+            if (!hostIn(hostOf(url), listOf("google.com")) || p.path?.startsWith("/url") != true) {
+                return url
+            }
+            val t = p.getQueryParameter("url") ?: p.getQueryParameter("q")
+            if (t != null && (t.startsWith("http://") || t.startsWith("https://")) &&
+                hostOf(t).isNotEmpty()
+            ) t else url
+        } catch (_: Exception) {
+            url
+        }
+    }
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("cache", Context.MODE_PRIVATE)
+
+    private fun cacheGet(ctx: Context, url: String): String? =
+        prefs(ctx).getString("url:$url", null)
+
+    private fun cachePut(ctx: Context, url: String, target: String) {
+        prefs(ctx).edit().putString("url:$url", target).apply()
+    }
+
+    fun saveResult(ctx: Context, raw: String, target: String) {
+        try {
+            if (target.startsWith("http://") || target.startsWith("https://")) {
+                cachePut(ctx, normalize(raw), target)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun lvCacheGet(ctx: Context, key: String): String? =
+        prefs(ctx).getString("lv:$key", null)
+
+    private fun lvCachePut(ctx: Context, key: String, target: String) {
+        prefs(ctx).edit().putString("lv:$key", target).apply()
+    }
+
+    fun resolve(ctx: Context, raw: String): ResolveResult {
+        val url = try {
+            normalize(raw)
+        } catch (e: Exception) {
+            return ResolveResult(false, error = e.message ?: "URL tidak valid")
+        }
+        cacheGet(ctx, url)?.let { return ResolveResult(true, it, "cache") }
+        val res = try {
+            resolveUncached(ctx, url)
+        } catch (e: Exception) {
+            ResolveResult(false, error = e.message ?: e.javaClass.simpleName)
+        }
+        if (res.success && !res.webFallback && res.url != null) cachePut(ctx, url, res.url)
+        return res
+    }
+
+    private fun resolveUncached(ctx: Context, url: String): ResolveResult {
+        val host = hostOf(url)
+
+        if (hostIn(host, listOf("sub4unlock.com", "sub4unlock.pro"))) {
+            val final = sub4unlock(url)
+            return ResolveResult(true, final, "sub4unlock")
+        }
+
+        if (hostIn(host, LINKVERTISE_HOSTS)) {
+            val final = linkvertise(ctx, url)
+            val fh = hostOf(final)
+            if (!final.startsWith("http://") && !final.startsWith("https://") || fh.isEmpty()) {
+                return ResolveResult(false, error = "linkvertise: target tidak valid")
+            }
+            return ResolveResult(true, final, "linkvertise")
+        }
+
+        if (hostIn(host, SUBTOUNLOCK_HOSTS)) {
+            val dest = subtounlockTarget(url)
+            val res = resolve(ctx, dest)
+            return res.copy(via = "subtounlock")
+        }
+
+        val redirect = httpRedirect(url)
+        if (redirect != null) return ResolveResult(true, redirect, "redirect")
+
+        return ResolveResult(
+            false,
+            via = "webview",
+            webFallback = true,
+            error = "Perlu buka halaman di WebView",
+        )
+    }
+
+    private fun httpRedirect(url: String): String? {
+        val p = Uri.parse(url)
+        val host = hostOf(url)
+        if (hostIn(host, PLAIN_SKIP_HOSTS) || url.contains("oplink=")) return null
+        val raw = try {
+            follow(url)
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val final = unwrapRedirector(raw)
+        if (final.split("#")[0] == url.split("#")[0]) return null
+        if (!final.startsWith("http://") && !final.startsWith("https://")) return null
+        val fh = hostOf(final)
+        if (fh.isEmpty() || fh == host) return null
+        if (hostIn(fh, IGNORE_HOSTS + SOCIAL + JUNK_HOSTS + LOOTLABS_HOSTS)) return null
+        if (p.scheme != "http" && p.scheme != "https") return null
+        return final
+    }
+
+    private fun jsSlice(html: String, fn: String, size: Int = 900): String {
+        val idx = html.indexOf("function $fn")
+        if (idx < 0) return ""
+        return html.substring(idx, minOf(html.length, idx + size))
+    }
+
+    private fun sub4unlock(url: String): String {
+        var cur = url
+        repeat(4) {
+            val html = getText(cur)
+            OPEN_RE.find(jsSlice(html, "fun2"))?.let { m ->
+                val target = m.groupValues[1]
+                if (!hostIn(hostOf(target), listOf("sub4unlock.com", "sub4unlock.pro", "shorte.be"))) {
+                    return target
+                }
+            }
+            val urls = OPEN_RE.findAll(jsSlice(html, "fun9")).map { it.groupValues[1] }.toList()
+            val curNetloc = Uri.parse(cur).authority?.lowercase() ?: ""
+            val nxt = urls.firstOrNull { Uri.parse(it).authority?.lowercase() == curNetloc }
+                ?: urls.firstOrNull()
+                ?: throw RuntimeException("sub4unlock: URL tujuan tidak ditemukan di $cur")
+            cur = nxt
+        }
+        throw RuntimeException("sub4unlock: terlalu banyak hop")
+    }
+
+    private fun subtounlockTarget(url: String): String {
+        val body = getText(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+        val m = DEST_RE.find(body)
+            ?: throw RuntimeException("subtounlock: destUrl tidak ditemukan di halaman")
+        val dest = m.groupValues[1].replace("\\/", "/")
+        val h = hostOf(dest)
+        if ((!dest.startsWith("http://") && !dest.startsWith("https://")) || h.isEmpty()) {
+            throw RuntimeException("subtounlock: destUrl tidak valid")
+        }
+        if (hostIn(h, SUBTOUNLOCK_HOSTS)) {
+            throw RuntimeException("subtounlock: destUrl mengarah ke subtounlock lagi")
+        }
+        return dest
+    }
+
+    private fun lvIds(url: String): Pair<String, String>? {
+        val segs = Uri.parse(url).path?.split("/")?.filter { it.isNotEmpty() } ?: emptyList()
+        if (segs.size >= 3 && segs[0] == "access" && segs[1].all { it.isDigit() }) {
+            return segs[1] to segs[2]
+        }
+        if (segs.size >= 2 && segs[0].all { it.isDigit() }) {
+            return segs[0] to segs[1]
+        }
+        return null
+    }
+
+    private fun lvActionId(): String {
+        val r = UUID.randomUUID().toString().replace("-", "")
+        return r.take(8) + "-" + UUID.randomUUID().toString() + r.takeLast(8)
+    }
+
+    private fun lvArgs(acc: String, session: String): JSONObject {
+        val taboola = JSONObject()
+            .put("user_id", "fallbackUserId")
+            .put("consent_string", "")
+            .put("url", acc)
+            .put("external_referrer", "")
+            .put("session_id", session)
+        return JSONObject()
+            .put("action_id", lvActionId())
+            .put("additional_data", JSONObject().put("taboola", taboola))
+    }
+
+    private fun lvGql(op: String, query: String, variables: JSONObject, referer: String): JSONObject {
+        val payload = JSONObject()
+            .put("operationName", op)
+            .put("variables", variables)
+            .put("query", query)
+            .toString()
+        val r = fetch(
+            "$LV_GQL?name=$op",
+            "POST",
+            mapOf(
+                "Content-Type" to "application/json",
+                "Origin" to "https://linkvertise.com",
+                "Referer" to referer,
+            ),
+            payload.toByteArray(Charsets.UTF_8),
+        )
+        return try {
+            JSONObject(r.body)
+        } catch (_: Exception) {
+            throw RuntimeException("linkvertise GQL HTTP ${r.code}")
+        }
+    }
+
+    private fun linkvertise(ctx: Context, url: String): String {
+        val ids = lvIds(url)
+            ?: throw RuntimeException("Format link linkvertise tidak dikenali (butuh /<user_id>/<kode>)")
+        val (uid, slug) = ids
+        val key = "$uid/$slug"
+        lvCacheGet(ctx, key)?.let { return it }
+
+        val ident = JSONObject().put(
+            "userIdAndUrl",
+            JSONObject().put("url", slug).put("user_id", uid),
+        )
+        val acc = "https://linkvertise.com/access/$uid/$slug"
+        var session = ""
+        var lastErr = ""
+        for (i in 0 until 12) {
+            val getVars = JSONObject()
+                .put("identifier", ident)
+                .put("task_args", lvArgs(acc, session))
+            val j = lvGql("getContent", LV_GET_Q, getVars, acc)
+            j.optJSONArray("errors")?.let { errs ->
+                if (errs.length() > 0) {
+                    val e0 = errs.opt(0)
+                    lastErr = if (e0 is JSONObject) e0.optString("message", e0.toString()) else e0.toString()
+                }
+            }
+            val c = j.optJSONObject("data")?.optJSONObject("getContent") ?: break
+            val final = (if (c.isNull("url")) "" else c.optString("url"))
+                .ifBlank { if (c.isNull("paste")) "" else c.optString("paste") }
+            if (final.isNotBlank()) {
+                lvCachePut(ctx, key, final)
+                return final
+            }
+            val tasks = c.optJSONArray("tasks")
+            var task: JSONObject? = null
+            if (tasks != null) {
+                for (k in 0 until tasks.length()) {
+                    val t = tasks.optJSONObject(k) ?: continue
+                    val tn = t.optString("__typename")
+                    if (tn == "WaitTask" || tn == "AdTask") {
+                        task = t
+                        break
+                    }
+                }
+            }
+            task ?: break
+            val sid = task.optJSONObject("payloadBag")
+                ?.optJSONObject("taboola")
+                ?.optString("session_id")
+            if (!sid.isNullOrBlank()) session = sid
+            val args = lvArgs(acc, session)
+            val tn = task.optString("__typename")
+            if (tn == "AdTask") {
+                val ads = task.optJSONArray("ads")
+                if (ads == null || ads.length() == 0) continue
+                val idx = task.optInt("adIndex", 0)
+                val ad = ads.optJSONObject(if (idx < ads.length()) idx else 0) ?: continue
+                args.put("completion_token", ad.optString("completion_token"))
+            }
+            val mutVars = JSONObject()
+                .put("identifier", ident)
+                .put("task_id", task.optString("id"))
+                .put("task_args", args)
+            val m = lvGql("completeTask", LV_MUT_Q, mutVars, acc)
+            val merr = m.optJSONArray("errors")
+            val mt = m.optJSONObject("data")?.optJSONObject("completeTask")
+            if ((merr != null && merr.length() > 0) || mt == null) {
+                lastErr = (if (merr != null && merr.length() > 0) merr.toString() else m.toString()).take(200)
+                if (tn == "AdTask") break
+                continue
+            }
+            if (tn == "WaitTask" && mt.optString("status") != "DONE") {
+                var wait = mt.optLong("remainingWaitingTime", 0L)
+                if (wait <= 0) wait = task.optLong("remainingWaitingTime", 0L)
+                if (wait > 0) {
+                    throw RuntimeException(
+                        "linkvertise: kena rate limit IP, coba lagi ~${max(1, (wait / 60.0).roundToInt())} menit lagi",
+                    )
+                }
+            }
+        }
+        throw RuntimeException("linkvertise: " + lastErr.ifBlank { "target tidak muncul" })
+    }
+}
