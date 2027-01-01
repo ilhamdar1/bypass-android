@@ -7,7 +7,7 @@ Plain HTTP resolution runs on the device; pages that require JS or interaction o
 
 ## Download
 
-The beta debug APK is available on the [Releases](../../releases) page. Install it manually on Android (enable "Install unknown apps").
+Download the beta debug APK: [`bypass-android-v0.1.0-beta-debug.apk`](https://github.com/ilhamdar1/bypass-android/releases/download/v0.1.0-beta/bypass-android-v0.1.0-beta-debug.apk) ([release page](https://github.com/ilhamdar1/bypass-android/releases/tag/v0.1.0-beta)). Install it manually on Android (enable "Install unknown apps").
 
 ## Features
 - Linkvertise (direct GraphQL) + local cache
