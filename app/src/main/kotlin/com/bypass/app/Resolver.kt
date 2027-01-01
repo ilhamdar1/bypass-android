@@ -36,7 +36,9 @@ object Resolver {
         "outbrain.com", "propellerads.com", "adsterra.com", "exoclick.com",
         "juicyads.com", "hilltopads.net", "monetag.com", "popunder.net",
         "revcontent.com", "mgid.com", "trafficjunky.com", "galaksion.com",
-        "a-ads.com", "pushame.com",
+        "a-ads.com", "pushame.com", "tamilserut.cfd", "taboolanews.com",
+        "gstatic.com", "googleapis.com", "cloudflare.com", "jsdelivr.net",
+        "bootstrapcdn.com", "fontawesome.com", "wordpress.org",
     )
 
     val SOCIAL = listOf(
@@ -315,6 +317,15 @@ object Resolver {
             return res.copy(via = "subtounlock")
         }
 
+        if (hostIn(host, SUB2UNLOCK_HOSTS)) {
+            val target = try {
+                sub2unlockTarget(url)
+            } catch (_: Exception) {
+                null
+            }
+            if (target != null) return ResolveResult(true, target, "sub2unlock")
+        }
+
         if (hostIn(host, listOf("linkpays.in"))) {
             val target = linkpaysTarget(url)
             if (target != null) return ResolveResult(true, target, "linkpays")
@@ -376,6 +387,51 @@ object Resolver {
         return t
     }
 
+    private fun getLinkHref(html: String, base: String): String? {
+        for (m in Regex("""<a[^>]*>""", RegexOption.IGNORE_CASE).findAll(cleanText(html))) {
+            val tag = m.value
+            if (!tag.contains("get-link", ignoreCase = true)) continue
+            val href = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(tag)?.groupValues?.get(1) ?: continue
+            if (href.isBlank() || href.startsWith("#") || href.startsWith("javascript:", true)) continue
+            return try {
+                URL(URL(base), href).toString()
+            } catch (_: Exception) {
+                href
+            }
+        }
+        return null
+    }
+
+    // sub2unlock: short link 307s to an ad/landing page (via google.com/url or JS)
+    // where the real target is the a.get-link[href] button.
+    private fun sub2unlockTarget(url: String): String? {
+        var cur = url
+        val seen = HashSet<String>()
+        for (hop in 0 until 12) {
+            if (!seen.add(cur)) return null
+            val fromHost = hostOf(cur)
+            val r = fetch(cur, headers = mapOf("Referer" to "https://$fromHost/", "Accept-Language" to "en-US,en;q=0.9"))
+            if (r.code in 300..399 && !r.location.isNullOrBlank()) {
+                cur = try {
+                    URL(URL(cur), r.location).toString()
+                } catch (_: Exception) {
+                    return null
+                }
+                cur = unwrapRedirector(cur)
+                continue
+            }
+            if (r.code !in 200..299) return null
+            getLinkHref(r.body, cur)?.let { href -> return goodDest(href, fromHost) }
+            val nxt = extractDestinations(r.body, cur).firstOrNull { cand ->
+                val h = hostOf(cand)
+                h.isNotEmpty() && h != fromHost && !hostIn(h, IGNORE_HOSTS)
+            } ?: return null
+            cur = nxt
+        }
+        return null
+    }
+
     private fun extractDestinations(html: String, base: String): List<String> {
         val text = cleanText(html)
         val out = ArrayList<String>()
@@ -415,26 +471,32 @@ object Resolver {
 
     private fun genericResolve(url: String): String? {
         var cur = url
+        var redirectCandidate: String? = null
         val seen = HashSet<String>()
-        for (hop in 0 until 6) {
-            if (!seen.add(cur)) return null
+        for (hop in 0 until 8) {
+            if (!seen.add(cur)) return redirectCandidate
             val fromHost = hostOf(cur)
             val ref = "${Uri.parse(cur).scheme}://$fromHost/"
             val r = fetch(cur, headers = mapOf("Referer" to ref, "Accept-Language" to "en-US,en;q=0.9"))
             if (r.code in 300..399 && !r.location.isNullOrBlank()) {
-                val loc = try {
+                val loc0 = try {
                     URL(URL(cur), r.location).toString()
                 } catch (_: Exception) {
-                    return null
+                    return redirectCandidate
                 }
-                goodDest(loc, fromHost)?.let { return it }
+                val loc = unwrapRedirector(loc0)
+                goodDest(loc, fromHost)?.let { redirectCandidate = it }
                 cur = loc
                 continue
             }
-            if (r.code !in 200..299) return null
+            if (r.code !in 200..299) return redirectCandidate
+            // Unlock button on gate/landing pages (sub2unlock-style overlays)
+            getLinkHref(r.body, cur)?.let { href ->
+                goodDest(href, fromHost)?.let { return it }
+            }
             // RTG hidden-form chain (wpsafelink family)
             if (Regex("""name=["']rtg["']""", RegexOption.IGNORE_CASE).containsMatchIn(r.body)) {
-                val nxt = postRtgChain(cur, r.body) ?: return null
+                val nxt = postRtgChain(cur, r.body) ?: return redirectCandidate
                 LP_RE.find(nxt)?.value?.let { lp ->
                     return linkpaysTarget(lp) ?: goodDest(lp, fromHost)
                 }
@@ -447,9 +509,9 @@ object Resolver {
                     linkpaysTarget(cand)?.let { return it }
                 }
             }
-            return null
+            return redirectCandidate
         }
-        return null
+        return redirectCandidate
     }
 
     private fun postRtgChain(base: String, html0: String): String? {
