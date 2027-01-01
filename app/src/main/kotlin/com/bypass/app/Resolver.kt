@@ -6,9 +6,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.net.CookieHandler
+import java.net.CookieManager
+import java.net.CookiePolicy
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.util.UUID
+import android.util.Base64
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -44,6 +50,16 @@ object Resolver {
     val SUB2UNLOCK_HOSTS = listOf("sub2unlock.io")
     val SUBTOUNLOCK_HOSTS = listOf("subtounlock.com")
     val GATED_HOSTS = listOf("rank1st.in")
+    val KHADDAVI_HOSTS = listOf("sfl.gl", "khaddavi.net")
+    val GENERIC_HOSTS = JUNK_HOSTS + LOOTLABS_HOSTS + SUB2UNLOCK_HOSTS +
+        SUBTOUNLOCK_HOSTS + GATED_HOSTS + KHADDAVI_HOSTS + listOf(
+        "sub4unlock.com", "sub4unlock.pro", "shorte.be", "work.ink",
+        "work.ink", "linkvertise.net", "safelinku.net", "safelinku.org",
+    )
+
+    init {
+        CookieHandler.setDefault(CookieManager(null, CookiePolicy.ACCEPT_ALL))
+    }
 
     val LINKVERTISE_HOSTS = listOf(
         "linkvertise.com", "linkvertise.net", "link-center.net",
@@ -80,7 +96,13 @@ object Resolver {
     private val JS_DEST_RES = listOf(
         Regex("""location(?:\.href)?\s*(?:=|\.replace\(|\.assign\()\s*["'](https?://[^"']+)["']"""),
         OPEN_RE,
+        Regex("""(?:var|let|const)\s+\w*(?:url|link|dest|target|redirect)\w*\s*=\s*["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'>\s]+)""", RegexOption.IGNORE_CASE),
     )
+    private val ATB_RE = Regex("""atob\(\s*["']([A-Za-z0-9+/=]{16,})["']\s*\)""")
+    private val FORM_RE = Regex("""<form[^>]*action=["']([^"']+)["'][^>]*>(.*?)</form>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val INPUT_RE = Regex("""<input[^>]*name=["']([^"']+)["'][^>]*value=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+    private val LP_RE = Regex("""https?://linkpays\.in/[^"'\s<>]+""", RegexOption.IGNORE_CASE)
     private val LP_SKIP_HOSTS = listOf(
         "linkpays.in", "mblink.in", "recaptcha.net", "google.com", "gstatic.com",
         "googleapis.com", "cloudflare.com", "fontawesome.com",
@@ -298,6 +320,33 @@ object Resolver {
             if (target != null) return ResolveResult(true, target, "linkpays")
         }
 
+        if (hostIn(host, KHADDAVI_HOSTS)) {
+            val target = try {
+                khaddaviTarget(url)
+            } catch (_: Exception) {
+                null
+            }
+            if (target != null) return ResolveResult(true, target, "khaddavi")
+        }
+
+        if (hostIn(host, GATED_HOSTS)) {
+            val target = try {
+                rank1stTarget(url)
+            } catch (_: Exception) {
+                null
+            }
+            if (target != null) return ResolveResult(true, target, "wpsafelink")
+        }
+
+        if (hostIn(host, GENERIC_HOSTS) || url.contains("oplink=")) {
+            val target = try {
+                genericResolve(url)
+            } catch (_: Exception) {
+                null
+            }
+            if (target != null) return ResolveResult(true, target, "auto")
+        }
+
         val redirect = httpRedirect(url)
         if (redirect != null) return ResolveResult(true, redirect, "redirect")
 
@@ -307,6 +356,282 @@ object Resolver {
             webFallback = true,
             error = "Perlu buka halaman di WebView",
         )
+    }
+
+    private fun cleanText(s: String): String = s
+        .replace("\\/", "/")
+        .replace("&amp;", "&")
+        .replace("\\u0026", "&")
+        .replace("\\u003D", "=")
+        .replace("\\u002F", "/")
+
+    private fun goodDest(candidate: String, fromHost: String): String? {
+        var t = cleanText(candidate).trim()
+        if (!t.startsWith("http://") && !t.startsWith("https://")) return null
+        t = unwrapRedirector(t)
+        val h = hostOf(t)
+        if (h.isEmpty() || h == fromHost) return null
+        if (hostIn(h, IGNORE_HOSTS)) return null
+        if (hostIn(h, SOCIAL + JUNK_HOSTS + LOOTLABS_HOSTS + SUB2UNLOCK_HOSTS + SUBTOUNLOCK_HOSTS + GATED_HOSTS + KHADDAVI_HOSTS)) return null
+        return t
+    }
+
+    private fun extractDestinations(html: String, base: String): List<String> {
+        val text = cleanText(html)
+        val out = ArrayList<String>()
+        for (re in JS_DEST_RES) {
+            for (m in re.findAll(text)) {
+                val raw = m.groupValues[1]
+                val abs = try {
+                    URL(URL(base), raw).toString()
+                } catch (_: Exception) {
+                    raw
+                }
+                out.add(abs)
+            }
+        }
+        for (m in Regex("""<a[^>]*>""", RegexOption.IGNORE_CASE).findAll(text)) {
+            val tag = m.value
+            if (!tag.contains("get-link", ignoreCase = true)) continue
+            Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(tag)?.let {
+                val abs = try {
+                    URL(URL(base), it.groupValues[1]).toString()
+                } catch (_: Exception) {
+                    it.groupValues[1]
+                }
+                out.add(0, abs)
+            }
+        }
+        for (m in ATB_RE.findAll(text)) {
+            try {
+                val dec = String(Base64.decode(m.groupValues[1], Base64.DEFAULT), Charsets.UTF_8).trim()
+                if (dec.startsWith("http://") || dec.startsWith("https://")) out.add(dec)
+            } catch (_: Exception) {
+            }
+        }
+        out.addAll(0, LP_RE.findAll(text).map { it.value }.toList())
+        return out
+    }
+
+    private fun genericResolve(url: String): String? {
+        var cur = url
+        val seen = HashSet<String>()
+        for (hop in 0 until 6) {
+            if (!seen.add(cur)) return null
+            val fromHost = hostOf(cur)
+            val ref = "${Uri.parse(cur).scheme}://$fromHost/"
+            val r = fetch(cur, headers = mapOf("Referer" to ref, "Accept-Language" to "en-US,en;q=0.9"))
+            if (r.code in 300..399 && !r.location.isNullOrBlank()) {
+                val loc = try {
+                    URL(URL(cur), r.location).toString()
+                } catch (_: Exception) {
+                    return null
+                }
+                goodDest(loc, fromHost)?.let { return it }
+                cur = loc
+                continue
+            }
+            if (r.code !in 200..299) return null
+            // RTG hidden-form chain (wpsafelink family)
+            if (Regex("""name=["']rtg["']""", RegexOption.IGNORE_CASE).containsMatchIn(r.body)) {
+                val nxt = postRtgChain(cur, r.body) ?: return null
+                LP_RE.find(nxt)?.value?.let { lp ->
+                    return linkpaysTarget(lp) ?: goodDest(lp, fromHost)
+                }
+                cur = nxt
+                continue
+            }
+            for (cand in extractDestinations(r.body, cur)) {
+                goodDest(cand, fromHost)?.let { return it }
+                if (hostIn(hostOf(cand), listOf("linkpays.in"))) {
+                    linkpaysTarget(cand)?.let { return it }
+                }
+            }
+            return null
+        }
+        return null
+    }
+
+    private fun postRtgChain(base: String, html0: String): String? {
+        var baseUrl = base
+        var html = html0
+        for (i in 0 until 8) {
+            val m = FORM_RE.findAll(html).firstOrNull {
+                it.value.contains("name=\"rtg\"", true) || it.value.contains("name='rtg'", true)
+            } ?: return html
+            val action = try {
+                URL(URL(baseUrl), m.groupValues[1]).toString()
+            } catch (_: Exception) {
+                return null
+            }
+            val fields = INPUT_RE.findAll(m.groupValues[2]).map {
+                it.groupValues[1] to it.groupValues[2]
+            }.toList()
+            if (fields.isEmpty()) return null
+            val body = fields.joinToString("&") { (k, v) ->
+                URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v, "UTF-8")
+            }.toByteArray(Charsets.UTF_8)
+            val r = fetch(
+                action, "POST",
+                mapOf(
+                    "Content-Type" to "application/x-www-form-urlencoded",
+                    "Referer" to baseUrl,
+                ),
+                body,
+            )
+            if (r.code !in 200..299) return null
+            html = r.body
+            baseUrl = action
+            if (!Regex("""name=["']rtg["']""", RegexOption.IGNORE_CASE).containsMatchIn(html)) return html
+        }
+        return html
+    }
+
+    private fun postForm(base: String, fields: List<Pair<String, String>>): String {
+        val body = fields.joinToString("&") { (k, v) ->
+            URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v, "UTF-8")
+        }.toByteArray(Charsets.UTF_8)
+        val r = fetch(
+            base, "POST",
+            mapOf(
+                "Content-Type" to "application/x-www-form-urlencoded",
+                "Referer" to base,
+                "Accept-Language" to "en-US,en;q=0.9",
+            ),
+            body,
+        )
+        if (r.code !in 200..299) throw RuntimeException("HTTP ${r.code}")
+        return r.body
+    }
+
+    private data class Follow(val code: Int, val url: String, val body: String)
+
+    private fun followFetch(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 20_000,
+    ): Follow {
+        var cur = url
+        for (i in 0 until 8) {
+            val r = fetch(cur, "GET", headers, timeoutMs = timeoutMs)
+            if (r.code in 300..399 && !r.location.isNullOrBlank()) {
+                val nxt = try {
+                    URL(URL(cur), r.location).toString()
+                } catch (_: Exception) {
+                    return Follow(r.code, cur, "")
+                }
+                if (nxt == cur) return Follow(r.code, cur, r.body)
+                cur = nxt
+                continue
+            }
+            return Follow(r.code, cur, r.body)
+        }
+        return Follow(0, cur, "")
+    }
+
+    private fun cookieValue(uri: String, name: String): String? {
+        val cm = CookieHandler.getDefault() as? CookieManager ?: return null
+        val c = cm.cookieStore.get(URI(uri)).firstOrNull { it.name == name } ?: return null
+        return Uri.decode(c.value)
+    }
+
+    private fun postJson(path: String, json: JSONObject, referer: String): JSONObject {
+        val uri = "https://app.khaddavi.net"
+        val r = fetch(
+            uri + path, "POST",
+            mapOf(
+                "Content-Type" to "application/json",
+                "Accept" to "application/json",
+                "X-Requested-With" to "XMLHttpRequest",
+                "X-XSRF-TOKEN" to (cookieValue(uri, "XSRF-TOKEN") ?: ""),
+                "Origin" to uri,
+                "Referer" to referer,
+            ),
+            json.toString().toByteArray(Charsets.UTF_8),
+            timeoutMs = 20_000,
+        )
+        return try {
+            JSONObject(r.body)
+        } catch (_: Exception) {
+            throw RuntimeException("khaddavi $path: HTTP ${r.code}")
+        }
+    }
+
+    private fun khaddaviTarget(url: String): String? {
+        var page = url
+        val h = hostOf(url)
+        val referer0 = "https://khaddavi.net/"
+        if (hostIn(h, listOf("sfl.gl"))) {
+            val code = Uri.parse(url).path?.trim('/')?.split('/')?.firstOrNull() ?: return null
+            if (code.isEmpty()) return null
+            page = "https://khaddavi.net/$code"
+        }
+        val lang = mapOf("Referer" to referer0, "Accept-Language" to "en-US,en;q=0.9")
+        val pageResp = followFetch(page, lang)
+        if (pageResp.code !in 200..299) return null
+        var body = pageResp.body
+        var base = pageResp.url
+        // Wait page: form action + hidden fields (ray_id, alias) -> article
+        val form = FORM_RE.find(body)
+        if (form != null) {
+            val action = try {
+                URL(URL(base), cleanText(form.groupValues[1])).toString()
+            } catch (_: Exception) {
+                return null
+            }
+            val fields = INPUT_RE.findAll(form.groupValues[2]).map {
+                it.groupValues[1] to it.groupValues[2]
+            }.toList()
+            if (fields.isNotEmpty() && hostIn(hostOf(action), listOf("khaddavi.net"))) {
+                val q = fields.joinToString("&") {
+                    URLEncoder.encode(it.first, "UTF-8") + "=" + URLEncoder.encode(it.second, "UTF-8")
+                }
+                val f = followFetch("$action?$q", mapOf("Referer" to base, "Accept-Language" to "en-US,en;q=0.9"))
+                if (f.code !in 200..299) return null
+                base = f.url
+                body = f.body
+            }
+        }
+        // Article page: API verify -> target article -> go -> ready/go -> final location
+        postJson("/api/session", JSONObject().put("_token", ""), base)
+        val verify = postJson("/api/verify", JSONObject().put("_a", 0), base)
+        val target = verify.optString("target", "")
+        if (target.isEmpty()) return null
+        val targetUrl = URL(URL("https://app.khaddavi.net"), target).toString()
+        val art = followFetch(targetUrl, mapOf("Referer" to base, "Accept-Language" to "en-US,en;q=0.9"))
+        if (art.code !in 200..299) return null
+        val go = postJson(
+            "/api/go",
+            JSONObject().put("key", 123).put("size", "1366.768").put("ado", JSONObject.NULL),
+            base,
+        )
+        var rurl = go.optString("url", "")
+        if (rurl.isEmpty()) return null
+        rurl = URL(URL(base), cleanText(rurl)).toString()
+        val rh = hostOf(rurl)
+        if (hostIn(rh, listOf("sfl.gl"))) {
+            rurl = rurl.replaceFirst(Regex("""^https?://sfl\.gl/"""), "https://khaddavi.net/")
+        }
+        val ready = followFetch(rurl, mapOf("Referer" to referer0, "Accept-Language" to "en-US,en;q=0.9"))
+        if (ready.code !in 200..299) return null
+        for (cand in extractDestinations(ready.body, ready.url)) {
+            goodDest(cand, hostOf(ready.url))?.let { return it }
+        }
+        return null
+    }
+
+    private fun rank1stTarget(url: String): String? {
+        val p = Uri.parse(url)
+        var slug = p.getQueryParameter("oplink").orEmpty()
+        if (slug.isEmpty()) {
+            val m = Regex("""(?:newwpsafelink|slug)=([A-Za-z0-9_-]+)""").find(url)
+            if (m != null) slug = m.groupValues[1]
+        }
+        if (slug.isEmpty()) return null
+        val html0 = postForm(url, listOf("newwpsafelink" to slug))
+        val html = postRtgChain(url, html0) ?: return null
+        val lp = LP_RE.find(html)?.value ?: return null
+        return linkpaysTarget(lp.replace("&amp;", "&"))
     }
 
     private fun httpRedirect(url: String): String? {
