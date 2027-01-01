@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -284,35 +283,6 @@ class MainActivity : Activity() {
             },
         )
 
-        val samples = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val sampleLinks = listOf(
-            "linkvertise" to "https://linkvertise.com/8033930/f3C64YziEj3v?o=sharing",
-            "loot-link" to "https://loot-link.com/s?f9a82b1c",
-            "work.ink" to "https://work.ink/19x/direct-archive",
-        )
-        sampleLinks.forEachIndexed { index, (label, url) ->
-            samples.addView(
-                text(label, 12f, onSurface, mono()).apply {
-                    paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
-                    isClickable = true
-                    isFocusable = true
-                    setPadding(dp(2), dp(6), dp(2), dp(6))
-                    setOnClickListener {
-                        input.setText(url)
-                        input.setSelection(input.text.length)
-                        showIdle()
-                    }
-                },
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { if (index < sampleLinks.lastIndex) marginEnd = dp(14) },
-            )
-        }
-        form.addView(samples)
         panel.addView(form)
         panel.addView(divider(), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
 
@@ -473,6 +443,75 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(24) },
+        )
+
+        // Supported links (tap a row with an example to fill the input)
+        val supported = listOf(
+            Triple("Linkvertise", "linkvertise.com · link-center.net · link-target.net · link-hub.net · dst.", "https://linkvertise.com/8033930/f3C64YziEj3v?o=sharing"),
+            Triple("Loot Labs", "loot-link.com · lootlabs.gg", "https://loot-link.com/s?f9a82b1c"),
+            Triple("Work.ink", "work.ink", "https://work.ink/19x/direct-archive"),
+            Triple("Linkpays", "linkpays.in", "https://linkpays.in/bj9g"),
+            Triple("SFL / Khaddavi", "sfl.gl · khaddavi.net", "https://khaddavi.net/yZBk8U"),
+            Triple("Rank1st", "rank1st.in", null),
+            Triple("Sub2Unlock", "sub2unlock.io", "https://sub2unlock.io/6nzmV"),
+            Triple("Subtounlock", "subtounlock.com", null),
+            Triple("Sub4Unlock", "sub4unlock.com · sub4unlock.pro", null),
+            Triple("Shorte.be", "shorte.be", null),
+            Triple("SafelinkU", "safelinku.com · safelinku.net · safelinku.org", null),
+        )
+        root.addView(
+            text("LINK YANG DIDUKUNG", 12f, onSurfaceVariant, mono()).apply {
+                letterSpacing = 0.04f
+                setPadding(0, dp(24), 0, dp(8))
+            },
+        )
+        val supportedCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(containerLow, outline, 4)
+            clipToOutline = true
+        }
+        supported.forEachIndexed { index, (label, hosts, sample) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                if (sample != null) {
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        input.setText(sample)
+                        input.setSelection(input.text.length)
+                        showIdle()
+                    }
+                }
+            }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(text(label, 13f, onSurface, sans(bold = true)))
+            col.addView(
+                text(hosts, 11f, onSurfaceVariant, mono()),
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(2) },
+            )
+            row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            if (sample != null) {
+                row.addView(text("contoh", 11f, primary, mono()))
+            }
+            supportedCard.addView(row)
+            if (index < supported.lastIndex) {
+                supportedCard.addView(
+                    divider(),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)),
+                )
+            }
+        }
+        root.addView(
+            supportedCard,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
         )
 
         // History (muncul setelah ada hasil)
