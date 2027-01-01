@@ -470,11 +470,13 @@ class MainActivity : Activity() {
             background = rounded(containerLow, outline, 4)
             clipToOutline = true
         }
+        val visibleSupported = 2
+        val moreItems = ArrayList<View>()
         supported.forEachIndexed { index, (label, hosts, sample) ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setPadding(dp(12), dp(8), dp(12), dp(8))
                 if (sample != null) {
                     isClickable = true
                     isFocusable = true
@@ -486,26 +488,42 @@ class MainActivity : Activity() {
                 }
             }
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(text(label, 13f, onSurface, sans(bold = true)))
+            col.addView(text(label, 12f, onSurface, sans(bold = true)))
             col.addView(
-                text(hosts, 11f, onSurfaceVariant, mono()),
+                text(hosts, 10f, onSurfaceVariant, mono()),
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(2) },
+                ).apply { topMargin = dp(1) },
             )
             row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             if (sample != null) {
-                row.addView(text("contoh", 11f, primary, mono()))
+                row.addView(text("contoh", 10f, primary, mono()))
             }
-            supportedCard.addView(row)
+            val item = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            item.addView(row)
             if (index < supported.lastIndex) {
-                supportedCard.addView(
-                    divider(),
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)),
-                )
+                item.addView(divider(), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
+            }
+            supportedCard.addView(item)
+            if (index >= visibleSupported) {
+                item.visibility = View.GONE
+                moreItems.add(item)
             }
         }
+        val moreBtn = text("Lihat selengkapnya · ${supported.size - visibleSupported} lainnya", 11f, primary, mono()).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            isClickable = true
+            isFocusable = true
+            background = pressed(containerLow, container)
+            setOnClickListener {
+                val expand = moreItems.firstOrNull()?.visibility == View.GONE
+                moreItems.forEach { it.visibility = if (expand) View.VISIBLE else View.GONE }
+                text = if (expand) "Tutup" else "Lihat selengkapnya · ${supported.size - visibleSupported} lainnya"
+            }
+        }
+        supportedCard.addView(moreBtn)
         root.addView(
             supportedCard,
             LinearLayout.LayoutParams(
