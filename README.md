@@ -1,32 +1,32 @@
 # Bypass Android (Beta)
 
-Aplikasi Android lokal untuk membuka link shortener / gate. Tidak butuh server/VPS.
-Resolusi HTTP murni jalan di device; halaman yang butuh JS/interaksi dibuka di WebView bawaan.
+A fully on-device Android app that resolves link shorteners / gate links. No server or VPS needed.
+Plain HTTP resolution runs on the device; pages that require JS or interaction open in the built-in WebView.
 
-> **Status: Beta** — fitur inti sudah jalan, tetapi beberapa gate JS/Cloudflare masih bisa gagal dan tampilan/API bisa berubah.
+> **Status: Beta** — core features work, but some JS/Cloudflare gates may still fail and the UI/API may change.
 
 ## Download
 
-APK debug beta tersedia di halaman [Releases](../../releases). Install manual di Android (aktifkan "Install unknown apps").
+The beta debug APK is available on the [Releases](../../releases) page. Install it manually on Android (enable "Install unknown apps").
 
-## Fitur
-- Linkvertise (GraphQL langsung) + cache lokal
-- subtounlock.com (ambil `destUrl`)
+## Features
+- Linkvertise (direct GraphQL) + local cache
+- subtounlock.com (reads `destUrl`)
 - sub4unlock.com / sub4unlock.pro (JS `fun2`/`fun9`)
-- linkpays.in (redirect JS di halaman)
-- sfl.gl / khaddavi.net (alur form + API `/api/verify`, `/api/go`)
+- linkpays.in (redirect JS on the page)
+- sfl.gl / khaddavi.net (form flow + `/api/verify`, `/api/go` APIs)
 - rank1st.in (POST `newwpsafelink` + form `rtg` -> linkpays)
 - sub2unlock.io (`a.get-link[href]`)
-- Ekstraksi tujuan umum: meta refresh, `location.*`, `window.open`, `atob`, `destUrl`, redirect HTTP
-- Shortener redirect HTTP biasa (manual redirect, buang `google.com/url`)
-- Fallback WebView untuk gate yang butuh tantangan Cloudflare/JS interaktif
-- Cache hasil di SharedPreferences, riwayat 8 terakhir
-- UI gelap minimal dengan progress dan timer
+- Generic destination extraction: meta refresh, `location.*`, `window.open`, `atob`, `destUrl`, HTTP redirects
+- Plain HTTP shortener redirects (manual redirects, strips `google.com/url`)
+- WebView fallback for gates that need Cloudflare challenges / interactive JS
+- Result cache in SharedPreferences, last 8 history entries
+- Minimal dark UI with progress and timer
 
-## Batasan
-- Bukan pengganti Chromium: Cloudflare Managed Challenge (rank1st.in, sfl.gl, work.ink) dan alur tugas lootlabs bisa gagal tanpa WebView.
-- Rate limit Linkvertise mengikuti IP device; cache lokal menyimpan hasil yang pernah berhasil.
-- Link artikel khaddavi tanpa short code sfl.gl belum didukung.
+## Limitations
+- Not a Chromium replacement: Cloudflare Managed Challenges (rank1st.in, sfl.gl, work.ink) and complex lootlabs tasks may fail without WebView.
+- Linkvertise rate limits follow the device IP; the local cache keeps previously resolved results.
+- khaddavi article links without an sfl.gl short code are not supported yet.
 
 ## Build
 ```
@@ -34,7 +34,7 @@ APK debug beta tersedia di halaman [Releases](../../releases). Install manual di
 ```
 APK: `app\build\outputs\apk\debug\app-debug.apk`
 
-Install ke device:
+Install to a device:
 ```
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
