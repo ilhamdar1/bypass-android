@@ -541,6 +541,7 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply {
             setBackgroundColor(bg)
             isFillViewport = true
+            isVerticalScrollBarEnabled = false
             addView(root)
         }
         setContentView(scroll)
