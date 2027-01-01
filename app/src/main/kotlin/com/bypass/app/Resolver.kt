@@ -2,7 +2,6 @@ package com.bypass.app
 
 import android.content.Context
 import android.net.Uri
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -56,7 +55,7 @@ object Resolver {
     val GENERIC_HOSTS = JUNK_HOSTS + LOOTLABS_HOSTS + SUB2UNLOCK_HOSTS +
         SUBTOUNLOCK_HOSTS + GATED_HOSTS + KHADDAVI_HOSTS + listOf(
         "sub4unlock.com", "sub4unlock.pro", "shorte.be", "work.ink",
-        "work.ink", "linkvertise.net", "safelinku.net", "safelinku.org",
+        "linkvertise.net", "safelinku.net", "safelinku.org",
     )
 
     init {
@@ -71,6 +70,10 @@ object Resolver {
 
     val PLAIN_SKIP_HOSTS = listOf("linkpays.in", "sfl.gl", "khaddavi.net") +
         GATED_HOSTS + SUB2UNLOCK_HOSTS
+
+    val GATE_HOSTS = GENERIC_HOSTS + LINKVERTISE_HOSTS
+
+    fun isGateHost(host: String): Boolean = hostIn(host, GATE_HOSTS)
 
     const val LV_GQL = "https://publisher.linkvertise.com/graphql"
 
@@ -105,6 +108,12 @@ object Resolver {
     private val FORM_RE = Regex("""<form[^>]*action=["']([^"']+)["'][^>]*>(.*?)</form>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val INPUT_RE = Regex("""<input[^>]*name=["']([^"']+)["'][^>]*value=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
     private val LP_RE = Regex("""https?://linkpays\.in/[^"'\s<>]+""", RegexOption.IGNORE_CASE)
+    private val ANCHOR_RE = Regex("""<a[^>]*>""", RegexOption.IGNORE_CASE)
+    private val HREF_RE = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val GOOGLE_HOST_RE = Regex("""(^|\.)google\.[a-z]{2,3}(\.[a-z]{2})?$""")
+    private val RTG_RE = Regex("""name=["']rtg["']""", RegexOption.IGNORE_CASE)
+    private val SLUG_RE = Regex("""(?:newwpsafelink|slug)=([A-Za-z0-9_-]+)""")
+    private val SFL_PREFIX_RE = Regex("""^https?://sfl\.gl/""")
     private val LP_SKIP_HOSTS = listOf(
         "linkpays.in", "mblink.in", "recaptcha.net", "google.com", "gstatic.com",
         "googleapis.com", "cloudflare.com", "fontawesome.com",
@@ -213,7 +222,7 @@ object Resolver {
         val keys = when {
             hostIn(h, listOf("youtube.com", "youtu.be")) ->
                 listOf("q", "u", "url", "redir_url")
-            Regex("(^|\\.)google\\.[a-z]{2,3}(\\.[a-z]{2})?$").containsMatchIn(h) &&
+            GOOGLE_HOST_RE.containsMatchIn(h) &&
                 p.path?.startsWith("/url") == true -> listOf("q", "url")
             else -> return null
         }
@@ -241,7 +250,7 @@ object Resolver {
     fun unwrapRedirector(url: String): String {
         return try {
             val p = Uri.parse(url)
-            if (!hostIn(hostOf(url), listOf("google.com")) || p.path?.startsWith("/url") != true) {
+            if (!GOOGLE_HOST_RE.containsMatchIn(hostOf(url)) || p.path?.startsWith("/url") != true) {
                 return url
             }
             val t = p.getQueryParameter("url") ?: p.getQueryParameter("q")
@@ -298,8 +307,12 @@ object Resolver {
         val host = hostOf(url)
 
         if (hostIn(host, listOf("sub4unlock.com", "sub4unlock.pro"))) {
-            val final = sub4unlock(url)
-            return ResolveResult(true, final, "sub4unlock")
+            val final = try {
+                sub4unlock(url)
+            } catch (_: Exception) {
+                null
+            }
+            if (final != null) return ResolveResult(true, final, "sub4unlock")
         }
 
         if (hostIn(host, LINKVERTISE_HOSTS)) {
@@ -327,7 +340,11 @@ object Resolver {
         }
 
         if (hostIn(host, listOf("linkpays.in"))) {
-            val target = linkpaysTarget(url)
+            val target = try {
+                linkpaysTarget(url)
+            } catch (_: Exception) {
+                null
+            }
             if (target != null) return ResolveResult(true, target, "linkpays")
         }
 
@@ -388,11 +405,10 @@ object Resolver {
     }
 
     private fun getLinkHref(html: String, base: String): String? {
-        for (m in Regex("""<a[^>]*>""", RegexOption.IGNORE_CASE).findAll(cleanText(html))) {
+        for (m in ANCHOR_RE.findAll(cleanText(html))) {
             val tag = m.value
             if (!tag.contains("get-link", ignoreCase = true)) continue
-            val href = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                .find(tag)?.groupValues?.get(1) ?: continue
+            val href = HREF_RE.find(tag)?.groupValues?.get(1) ?: continue
             if (href.isBlank() || href.startsWith("#") || href.startsWith("javascript:", true)) continue
             return try {
                 URL(URL(base), href).toString()
@@ -422,10 +438,11 @@ object Resolver {
                 continue
             }
             if (r.code !in 200..299) return null
-            getLinkHref(r.body, cur)?.let { href -> return goodDest(href, fromHost) }
+            getLinkHref(r.body, cur)?.let { href -> goodDest(href, fromHost)?.let { return it } }
             val nxt = extractDestinations(r.body, cur).firstOrNull { cand ->
                 val h = hostOf(cand)
-                h.isNotEmpty() && h != fromHost && !hostIn(h, IGNORE_HOSTS)
+                h.isNotEmpty() && h != fromHost &&
+                    !hostIn(h, IGNORE_HOSTS + SOCIAL + JUNK_HOSTS + LOOTLABS_HOSTS)
             } ?: return null
             cur = nxt
         }
@@ -446,10 +463,10 @@ object Resolver {
                 out.add(abs)
             }
         }
-        for (m in Regex("""<a[^>]*>""", RegexOption.IGNORE_CASE).findAll(text)) {
+        for (m in ANCHOR_RE.findAll(text)) {
             val tag = m.value
             if (!tag.contains("get-link", ignoreCase = true)) continue
-            Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(tag)?.let {
+            HREF_RE.find(tag)?.let {
                 val abs = try {
                     URL(URL(base), it.groupValues[1]).toString()
                 } catch (_: Exception) {
@@ -495,7 +512,7 @@ object Resolver {
                 goodDest(href, fromHost)?.let { return it }
             }
             // RTG hidden-form chain (wpsafelink family)
-            if (Regex("""name=["']rtg["']""", RegexOption.IGNORE_CASE).containsMatchIn(r.body)) {
+            if (RTG_RE.containsMatchIn(r.body)) {
                 val nxt = postRtgChain(cur, r.body) ?: return redirectCandidate
                 LP_RE.find(nxt)?.value?.let { lp ->
                     return linkpaysTarget(lp) ?: goodDest(lp, fromHost)
@@ -544,7 +561,7 @@ object Resolver {
             if (r.code !in 200..299) return null
             html = r.body
             baseUrl = action
-            if (!Regex("""name=["']rtg["']""", RegexOption.IGNORE_CASE).containsMatchIn(html)) return html
+            if (!RTG_RE.containsMatchIn(html)) return html
         }
         return html
     }
@@ -672,7 +689,7 @@ object Resolver {
         rurl = URL(URL(base), cleanText(rurl)).toString()
         val rh = hostOf(rurl)
         if (hostIn(rh, listOf("sfl.gl"))) {
-            rurl = rurl.replaceFirst(Regex("""^https?://sfl\.gl/"""), "https://khaddavi.net/")
+            rurl = rurl.replaceFirst(SFL_PREFIX_RE, "https://khaddavi.net/")
         }
         val ready = followFetch(rurl, mapOf("Referer" to referer0, "Accept-Language" to "en-US,en;q=0.9"))
         if (ready.code !in 200..299) return null
@@ -686,7 +703,7 @@ object Resolver {
         val p = Uri.parse(url)
         var slug = p.getQueryParameter("oplink").orEmpty()
         if (slug.isEmpty()) {
-            val m = Regex("""(?:newwpsafelink|slug)=([A-Za-z0-9_-]+)""").find(url)
+            val m = SLUG_RE.find(url)
             if (m != null) slug = m.groupValues[1]
         }
         if (slug.isEmpty()) return null

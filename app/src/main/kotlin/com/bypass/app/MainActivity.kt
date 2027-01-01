@@ -647,6 +647,7 @@ class MainActivity : Activity() {
     }
 
     private fun showIdle() {
+        if (resolving) return
         hideAllStates()
         reveal(idleView)
         statusView.text = "SIAP"
@@ -699,7 +700,6 @@ class MainActivity : Activity() {
             val res = Resolver.resolve(appCtx, value)
             val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
             if (res.success && !res.webFallback && res.url != null) {
-                Resolver.saveResult(appCtx, value, res.url)
                 appendHistory(value, res)
             }
             main.post {
@@ -900,8 +900,10 @@ class MainActivity : Activity() {
                 isFocusable = true
                 setPadding(0, dp(10), 0, dp(10))
                 setOnClickListener {
+                    if (resolving) return@setOnClickListener
                     input.setText(inputUrl)
                     input.setSelection(input.text.length)
+                    pendingUrl = inputUrl
                     if (outUrl.isNotBlank()) {
                         showSuccess(ResolveResult(true, outUrl, via), "riwayat")
                     }

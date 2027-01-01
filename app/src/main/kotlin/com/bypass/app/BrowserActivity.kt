@@ -136,6 +136,8 @@ class BrowserActivity : Activity() {
             javaScriptCanOpenWindowsAutomatically = true
             mediaPlaybackRequiresUserGesture = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            allowFileAccess = false
+            allowContentAccess = false
         }
         webView.addJavascriptInterface(Bridge(), "BypassAndroid")
         webView.webChromeClient = WebChromeClient()
@@ -159,13 +161,14 @@ class BrowserActivity : Activity() {
         webView.loadUrl(startUrl)
     }
 
+    private fun isBlocked(h: String): Boolean =
+        Resolver.hostIn(h, Resolver.IGNORE_HOSTS) || Resolver.hostIn(h, Resolver.SOCIAL)
+
     private fun isGatePage(host: String): Boolean {
+        if (Resolver.isGateHost(host)) return true
         if (gateHost.isEmpty()) return false
-        if (host == gateHost || host.endsWith(".$gateHost") || gateHost.endsWith(".$host")) return true
-        return Resolver.hostIn(
-            host,
-            Resolver.JUNK_HOSTS + Resolver.LOOTLABS_HOSTS + listOf("khaddavi.net", "work.ink"),
-        )
+        if (host == gateHost || host.endsWith(".$gateHost")) return true
+        return gateHost.endsWith(".$host") && host.count { it == '.' } >= 1
     }
 
     // Returns true when WebView should not load the URL.
@@ -177,17 +180,20 @@ class BrowserActivity : Activity() {
         val h = Resolver.hostOf(clean)
         if (h.isEmpty()) return true
         if (isGatePage(h)) return false
-        if (Resolver.hostIn(h, Resolver.IGNORE_HOSTS)) return true
+        if (isBlocked(h)) return true
         finishWith(clean)
         return true
     }
 
     private fun finishWith(url: String) {
         if (finished) return
-        if (url == startUrl) return
+        val clean = Resolver.unwrapRedirector(url)
+        val h = Resolver.hostOf(clean)
+        if (h.isEmpty() || isGatePage(h) || isBlocked(h)) return
+        if (clean == startUrl) return
         finished = true
         Toast.makeText(this, "Link ditemukan", Toast.LENGTH_SHORT).show()
-        setResult(RESULT_OK, Intent().putExtra(EXTRA_RESULT, url))
+        setResult(RESULT_OK, Intent().putExtra(EXTRA_RESULT, clean))
         finish()
     }
 
@@ -195,14 +201,10 @@ class BrowserActivity : Activity() {
         @JavascriptInterface
         fun found(raw: String?) {
             if (raw.isNullOrBlank()) return
+            if (!raw.startsWith("http://") && !raw.startsWith("https://")) return
             runOnUiThread {
                 if (finished) return@runOnUiThread
-                if (!raw.startsWith("http://") && !raw.startsWith("https://")) return@runOnUiThread
-                val clean = Resolver.unwrapRedirector(raw)
-                val h = Resolver.hostOf(clean)
-                if (h.isEmpty() || isGatePage(h)) return@runOnUiThread
-                if (Resolver.hostIn(h, Resolver.IGNORE_HOSTS)) return@runOnUiThread
-                finishWith(clean)
+                finishWith(raw)
             }
         }
     }
