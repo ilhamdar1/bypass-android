@@ -77,6 +77,14 @@ object Resolver {
 
     private val OPEN_RE = Regex("""window\.open\(\s*['"](https?://[^'"]+)['"]""")
     private val DEST_RE = Regex("""var\s+destUrl\s*=\s*"([^"]+)"""")
+    private val JS_DEST_RES = listOf(
+        Regex("""location(?:\.href)?\s*(?:=|\.replace\(|\.assign\()\s*["'](https?://[^"']+)["']"""),
+        OPEN_RE,
+    )
+    private val LP_SKIP_HOSTS = listOf(
+        "linkpays.in", "mblink.in", "recaptcha.net", "google.com", "gstatic.com",
+        "googleapis.com", "cloudflare.com", "fontawesome.com",
+    )
 
     private data class Resp(val code: Int, val body: String, val location: String?)
 
@@ -285,6 +293,11 @@ object Resolver {
             return res.copy(via = "subtounlock")
         }
 
+        if (hostIn(host, listOf("linkpays.in"))) {
+            val target = linkpaysTarget(url)
+            if (target != null) return ResolveResult(true, target, "linkpays")
+        }
+
         val redirect = httpRedirect(url)
         if (redirect != null) return ResolveResult(true, redirect, "redirect")
 
@@ -313,6 +326,26 @@ object Resolver {
         if (hostIn(fh, IGNORE_HOSTS + SOCIAL + JUNK_HOSTS + LOOTLABS_HOSTS)) return null
         if (p.scheme != "http" && p.scheme != "https") return null
         return final
+    }
+
+    private fun linkpaysTarget(url: String): String? {
+        val html = getText(
+            url,
+            mapOf(
+                "Referer" to "https://rank1st.in/",
+                "Accept-Language" to "en-US,en;q=0.9",
+            ),
+        )
+        val text = html.replace("\\/", "/").replace("&amp;", "&")
+        for (re in JS_DEST_RES) {
+            for (m in re.findAll(text)) {
+                val t = m.groupValues[1]
+                val h = hostOf(t)
+                if (h.isEmpty() || hostIn(h, LP_SKIP_HOSTS) || hostIn(h, IGNORE_HOSTS)) continue
+                if (t.startsWith("http://") || t.startsWith("https://")) return t
+            }
+        }
+        return null
     }
 
     private fun jsSlice(html: String, fn: String, size: Int = 900): String {
