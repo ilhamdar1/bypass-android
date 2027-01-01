@@ -1,5 +1,6 @@
 package com.bypass.app
 
+import android.animation.LayoutTransition
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -21,6 +22,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -154,6 +156,7 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
+            layoutTransition = LayoutTransition().apply { setDuration(200) }
         }
 
         // Top app bar
@@ -469,6 +472,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = rounded(containerLow, outline, 4)
             clipToOutline = true
+            layoutTransition = LayoutTransition().apply { setDuration(200) }
         }
         val visibleSupported = 2
         val moreItems = ArrayList<View>()
@@ -536,6 +540,7 @@ class MainActivity : Activity() {
         historySection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            layoutTransition = LayoutTransition().apply { setDuration(200) }
         }
         root.addView(
             historySection,
@@ -632,9 +637,18 @@ class MainActivity : Activity() {
         errorView.visibility = View.GONE
     }
 
+    private fun reveal(view: View) {
+        view.animate().cancel()
+        view.visibility = View.VISIBLE
+        view.alpha = 0f
+        view.translationY = dp(10).toFloat()
+        view.animate().alpha(1f).translationY(0f).setDuration(220)
+            .setInterpolator(DecelerateInterpolator()).start()
+    }
+
     private fun showIdle() {
         hideAllStates()
-        idleView.visibility = View.VISIBLE
+        reveal(idleView)
         statusView.text = "SIAP"
         lastResultUrl = null
         bypassBtn.alpha = 1f
@@ -642,7 +656,7 @@ class MainActivity : Activity() {
 
     private fun showLoading(step: String) {
         hideAllStates()
-        loadingView.visibility = View.VISIBLE
+        reveal(loadingView)
         statusView.text = "PROSES"
         loadingStep.text = step
         bypassBtn.alpha = 0.5f
@@ -711,7 +725,7 @@ class MainActivity : Activity() {
         stopLoadingTimer()
         bypassBtn.alpha = 1f
         hideAllStates()
-        successView.visibility = View.VISIBLE
+        reveal(successView)
         statusView.text = "HASIL"
         lastResultUrl = url
         successTitle.text = if (res.via.isNotBlank()) "Link direct siap · ${res.via}" else "Link direct siap"
@@ -726,7 +740,7 @@ class MainActivity : Activity() {
         stopLoadingTimer()
         bypassBtn.alpha = 1f
         hideAllStates()
-        errorView.visibility = View.VISIBLE
+        reveal(errorView)
         statusView.text = "GAGAL"
         lastResultUrl = null
         errorIsFallback = fallback
@@ -811,6 +825,11 @@ class MainActivity : Activity() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("link", url))
         copyBtn.text = "Tersalin"
+        copyBtn.animate().cancel()
+        copyBtn.scaleX = 0.94f
+        copyBtn.scaleY = 0.94f
+        copyBtn.animate().scaleX(1f).scaleY(1f).setDuration(180)
+            .setInterpolator(DecelerateInterpolator()).start()
         copyResetRunnable?.let { main.removeCallbacks(it) }
         val reset = Runnable { copyBtn.text = "Salin" }
         copyResetRunnable = reset
